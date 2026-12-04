@@ -4,6 +4,7 @@ import type { BuildDocument } from '../shared/contracts';
 import { createBuildDocument } from '../shared/state';
 import { parseBuild } from '../shared/pob-document';
 import {validateSkillTextEvidence} from '../shared/pob-skill-groups';
+import {validatePokProposalBridgeBinding} from '../shared/pok-bridge';
 
 const MAX_XML = 24 * 1024 * 1024;
 export function decodePob(code: string): string {
@@ -23,6 +24,10 @@ export function validateBuild(value: unknown): asserts value is BuildDocument {
   parseBuild(b.xml);
   if(b.fileSavedXmlSha256!==undefined&&(typeof b.fileSavedXmlSha256!=='string'||!/^[a-f0-9]{64}$/.test(b.fileSavedXmlSha256)))throw new Error('파일 저장 기록이 올바르지 않습니다.');
   if(b.inputEvidence!==undefined){if(!Array.isArray(b.inputEvidence))throw new Error('가져오기 원문 기록이 올바르지 않습니다.');for(const input of b.inputEvidence)validateSkillTextEvidence(input);}
+  if(b.bridgeEvidence!==undefined){
+    if(!Array.isArray(b.bridgeEvidence)||b.bridgeEvidence.length>30)throw new Error('PoK 브리지 적용 근거가 올바르지 않습니다.');
+    for(const evidence of b.bridgeEvidence){validatePokProposalBridgeBinding(evidence);if(typeof evidence.proposalId!=='string'||!Number.isSafeInteger(evidence.appliedRevision)||evidence.appliedRevision<1)throw new Error('PoK 브리지 적용 기록이 올바르지 않습니다.');}
+  }
 }
 export function importDocument(fileName: string, contents: string): BuildDocument {
   if (Buffer.byteLength(contents) > MAX_XML * 3) throw new Error('가져오기 파일이 너무 큽니다.');

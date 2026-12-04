@@ -11,7 +11,7 @@ import type { AppState, AgentRequest, Settings, BuildDocument, ConnectionInfo } 
 import { createDefaultState } from '../shared/state';
 import { StateStore, validateState } from './storage';
 import { importDocument, exportDocument, validateBuild } from './pob-files';
-import { PokConnection, assertDesktopContract, assertRuntimeIdentity, effectivePokSettings } from './pok';
+import { PokConnection, assertBridgeIdentity, effectivePokSettings } from './pok';
 import { GameDataStore, GameDataError } from './game-data';
 import type { DataBundleInfo, ItemRenderRequest } from '../shared/game-data';
 import type { BuildProposalDraft } from '../shared/contracts';
@@ -42,7 +42,8 @@ let pobSourceGeneration=0;
 let editorData:PobEditorData;
 let chatImages:ChatImageStore;
 let bundleInfo:DataBundleInfo = {status:'missing'};
-const proposals=new BuildProposals();
+let engineBundleContext:{bundleId:string;identity:NonNullable<DataBundleInfo['identity']>}|undefined;
+let proposals=new BuildProposals();
 let quitting=false;
 const dataOverride=process.env.POK_UI_DATA_DIR;
 if(dataOverride){
@@ -94,10 +95,16 @@ function dataRoot():string{
   }
   return app.isPackaged?process.resourcesPath:join(app.getAppPath(),'resources');
 }
-async function verifiedContext() {
-  bundleInfo = await gameData.getInfo();
-  if (bundleInfo.status !== 'ready' || !bundleInfo.identity || !bundleInfo.bundleId) throw new Error(bundleInfo.error || '검증된 게임 데이터 묶음이 필요합니다.');
-  return { bundleId: bundleInfo.bundleId, identity: bundleInfo.identity };
+async function proposalContext() {
+  bundleInfo=await editorData.getInfo();
+  if(bundleInfo.status!=='ready'||!bundleInfo.bundleId||!bundleInfo.pobCommit||!bundleInfo.runtimeId)throw new Error(bundleInfo.error||'검증된 독립 PoB 편집 데이터가 필요합니다.');
+  const engine=await verifiedEngineContext();
+  return{bundleId:engine.bundleId,standalonePobCommit:bundleInfo.pobCommit,bridgeIdentity:pok.bridgeIdentity};
+}
+async function verifiedEngineContext(){
+  const info=await gameData.getInfo();
+  if(info.status!=='ready'||!info.bundleId||!info.identity)throw new Error(info.error||'검증된 PoK runtime identity 묶음이 필요합니다. 수동 PoB 작업은 계속 사용할 수 있습니다.');
+  return engineBundleContext={bundleId:info.bundleId,identity:info.identity};
 }
 function assertBuildVersion(build:BuildDocument):void {
   const parsed=parseBuild(build.xml);
@@ -114,22 +121,21 @@ function connectEngine(requested:Settings['pok']):Promise<ConnectionInfo> {
   if(connectionTask)return connectionTask;
   const selected=effectivePokSettings(requested,app.isPackaged),sourceGeneration=pobSourceGeneration;
   publishConnection({connected:false,connecting:true});
-  proposals.clear();agent?.invalidateContext();
+  agent?.invalidateContext();
   connectionTask=(async()=>{
     try {
-      const context=await verifiedContext();
+      const engineContext=await verifiedEngineContext();
       const sourceProof=await pobRuntime.sourceProof();
+      const editor=await editorData.getInfo();
+      if(editor.status!=='ready'||!editor.bundleId||!editor.runtimeId||!editor.pobCommit||editor.runtimeId!==sourceProof.runtimeId||editor.pobCommit!==sourceProof.commit)throw new Error(editor.error||'독립 PoB 런타임과 편집 데이터 출처가 다릅니다.');
       await gameData.verifyStandalonePob(sourceProof,selected.mode==='checkout'?selected.root:undefined);
       const launch=selected.mode==='bundled'?await gameData.getLaunchDescriptor():undefined;
       if(quitting)return {connected:false,managed:app.isPackaged};
-      const result=await pok.connect(selected,bundledRuntimeRoot(),join(app.getPath('userData'),'engine'),join(app.getPath('userData'),'cache','pok'),launch);
+      const result=await pok.connect(selected,bundledRuntimeRoot(),join(app.getPath('userData'),'engine'),join(app.getPath('userData'),'cache','pok'),launch,sourceProof.commit,engineContext.identity);
       if(!result.connected)return publishConnection({...result,connecting:false,compatibility:result.compatibility??'engine-unavailable'});
-      assertDesktopContract(result.info,pok.tools);
-      assertRuntimeIdentity((result.info as Record<string,unknown>)?.identity,context.identity);
-      const editor=await pobRuntime.getInfo();
-      if(sourceGeneration!==pobSourceGeneration||editor.status!=='ready'||editor.runtimeId!==sourceProof.runtimeId||editor.commit!==context.identity.pob.commit)throw new Error('연결 확인 중 독립 PoB 출처 또는 준비 상태가 변경되었습니다. 다시 확인해 주세요.');
-      pok.bindIdentity(context.identity);
-      return publishConnection({...result,...context,connecting:false,compatibility:'ready'});
+      const runtime=await pobRuntime.getInfo();
+      if(sourceGeneration!==pobSourceGeneration||runtime.status!=='ready'||runtime.runtimeId!==sourceProof.runtimeId||runtime.commit!==sourceProof.commit)throw new Error('연결 확인 중 독립 PoB 출처 또는 준비 상태가 변경되었습니다. 다시 확인해 주세요.');
+      return publishConnection({...result,bundleId:engineContext.bundleId,identity:engineContext.identity,connecting:false});
     } catch(error) {
       await pok.close();
       return publishConnection({connected:false,connecting:false,compatibility:'incompatible',error:String(error)});
@@ -140,11 +146,12 @@ function connectEngine(requested:Settings['pok']):Promise<ConnectionInfo> {
 pok.onDisconnected=error=>{if(!quitting)publishConnection({connected:false,connecting:false,compatibility:'engine-unavailable',error});};
 function registerIpc():void{
   const buildFiles=new BuildFileStore(dirname(store.path));
-  handle('pok:load-state',()=>state);
+  handle('pok:load-state',()=>({...state,pendingProposals:proposals.reviewable()}));
   handle('pok:load-passive-tree',(version:unknown)=>{text(version,30,'트리 버전');return editorData.loadTree(version);});
   handle('pok:save-state',async(value:unknown)=>{
     validateState(value);
     value.settings.pok=effectivePokSettings(value.settings.pok,app.isPackaged);
+    value.pendingProposals=proposals.reviewable();
     await track(store.save(value));
     state=value;applyTheme();
   });
@@ -320,14 +327,25 @@ function registerIpc():void{
   handle('pok:compute',async(value:unknown,scope:unknown)=>{validateBuild(value);if(scope!==undefined&&scope!=='workspace')throw new Error('계산 요청 범위가 올바르지 않습니다.');return pobRuntime.compute(value,scope as 'workspace'|undefined);});
   handle('pok:apply-build-proposal',async(id:unknown)=>{
     text(id,128,'제안 ID');
-    const context=await verifiedContext();
+    const context=await proposalContext();
     const proposal=proposals.get(id);
+    if(proposal?.bridge){
+      assertBridgeIdentity(pok.bridgeIdentity,proposal.bridge.identity);
+      const candidate=await pok.readDocument(proposal.bridge.candidate);
+      if(candidate.xmlText!==proposal.xml)throw new Error('PoK 후보 산출물의 XML이 검토한 제안과 다릅니다. 다시 제안받으세요.');
+    }
     const current=state.builds.find(b=>b.id===proposal?.buildId);
-    const next=proposals.prepare(id,current,context.bundleId);
+    const next=proposals.prepare(id,current,context);
     assertBuildVersion(next);
-    const nextState={...state,builds:state.builds.map(b=>b.id===next.id?next:b)};
+    const pendingProposals=proposals.list().filter(proposal=>proposal.proposalId!==id);
+    const nextState={...state,builds:state.builds.map(b=>b.id===next.id?next:b),pendingProposals};
     await track(store.save(nextState));
     state=nextState;proposals.remove(id);return next;
+  });
+  handle('pok:dismiss-build-proposal',async(id:unknown)=>{
+    text(id,128,'제안 ID');if(!proposals.get(id))return;
+    const pendingProposals=proposals.list().filter(proposal=>proposal.proposalId!==id),nextState={...state,pendingProposals};
+    await track(store.save(nextState));state=nextState;proposals.remove(id);
   });
   handle('pok:send-chat',async(value:unknown)=>{
     record(value);text(value.chatId,128,'대화 ID');text(value.prompt,2*1024*1024,'메시지');
@@ -344,8 +362,8 @@ function registerIpc():void{
     }
     const request=value as unknown as AgentRequest;
     if(request.build){
-      const context=await verifiedContext();
-      request.build={...request.build,xmlSha256:xmlHash(request.build.xml),bundleId:context.bundleId};
+      const context=await proposalContext();
+      request.build={...request.build,xmlSha256:xmlHash(request.build.xml),bundleId:context.bundleId,standalonePobCommit:context.standalonePobCommit,bridge:connectionInfo.bridge};
     }
     // Renderer cannot substitute another conversation's native thread ID.
     if(request.providerThreadId&&request.providerThreadId!==chat.providerThreadId)throw new Error('대화 ID가 저장 내용과 일치하지 않습니다.');
@@ -427,14 +445,14 @@ void app.whenReady().then(async()=>{
   app.setAppUserModelId('dev.pok.desktop');
   gameData=new GameDataStore(dataRoot(),{allowCheckout:!app.isPackaged});
   pobRuntime=new PobRuntime(join(dataRoot(),'pob-runtime'),120_000,()=>{
-    pobSourceGeneration++;pobDetailRuntime?.close();proposals.clear();agent?.invalidateContext();
+    pobSourceGeneration++;pobDetailRuntime?.close();agent?.invalidateContext();
     if(connectionInfo.connected||connectionInfo.connecting)void pok.close().finally(()=>{if(!quitting)publishConnection({connected:false,connecting:false,compatibility:'incompatible',error:'독립 PoB 출처가 변경되어 선택 PoK 연결을 해제했습니다. 출처를 확인한 뒤 다시 연결해 주세요.'});}).catch(()=>{});
     if(window&&!window.isDestroyed())window.webContents.send('pok:pob-runtime-invalidated');
   });
   pobDetailRuntime=new PobRuntime(join(dataRoot(),'pob-runtime'),120_000);
   editorData=new PobEditorData(join(dataRoot(),'pob-editor'),pobRuntime);
-  // Show the workspace while the immutable bundle is checked; editing gates await getInfo().
-  void gameData.getInfo().then(info=>{bundleInfo=info;});
+  // Show the workspace while the immutable standalone editor bundle is checked.
+  void editorData.getInfo().then(info=>{bundleInfo=info;});
   protocol.handle('pok-tree',async request=>{
     if(request.method!=='GET')return new Response(null,{status:405,headers:{Allow:'GET'}});
     try{
@@ -465,15 +483,20 @@ void app.whenReady().then(async()=>{
     if(result.response===0)await shell.openPath(dataDirectory);
     app.quit();return;
   }
+  proposals=new BuildProposals(state.pendingProposals||[]);
   await mkdir(join(dataDirectory,'agent-workspace'),{recursive:true});
   agent=new AgentManager(pok,event=>{
-    if(event.type==='error'||event.type==='completed')proposals.finishChat(event.chatId,event.type==='completed'&&event.finishReason!=='cancelled'&&event.finishReason!=='error');
+    if(event.type==='error'||event.type==='completed'){
+      const changed=proposals.finishChat(event.chatId,event.type==='completed'&&event.finishReason!=='cancelled'&&event.finishReason!=='error');
+      if(changed){const nextState={...state,pendingProposals:proposals.reviewable()};state=nextState;void track(store.save(nextState)).catch(()=>undefined);}
+    }
     if(event.type==='build-proposal'){
       const draft=event.details as BuildProposalDraft;
-      event={...event,details:proposals.register(draft,state.builds.find(b=>b.id===draft.buildId),bundleInfo.bundleId||'',event.chatId)};
+      const context={bundleId:engineBundleContext?.bundleId||'',standalonePobCommit:bundleInfo.pobCommit,bridgeIdentity:pok.bridgeIdentity};
+      event={...event,details:proposals.register(draft,state.builds.find(b=>b.id===draft.buildId),context,event.chatId)};
     }
     if(window&&!window.isDestroyed())window.webContents.send('pok:agent-event',event);
-  },join(dataDirectory,'agent-workspace'),gameData,{dataHome:join(app.getPath('userData'),'engine'),cacheHome:join(app.getPath('userData'),'cache','pok')});
+  },join(dataDirectory,'agent-workspace'),editorData,{dataHome:join(app.getPath('userData'),'engine'),cacheHome:join(app.getPath('userData'),'cache','pok')});
   applyTheme();registerIpc();createWindow();
   if(state.settings.pok.autoConnect===true)void connectEngine(state.settings.pok);
   if(store.recoveryMessage)await dialog.showMessageBox(window!,{type:'warning',title:'저장 파일 복구',message:store.recoveryMessage});

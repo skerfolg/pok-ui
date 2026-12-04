@@ -6,6 +6,13 @@ import { createBuildDocument } from '../src/shared/state';
 import { createBlankXml } from '../src/shared/pob-document';
 import { editBuild, parseBuild } from '../src/shared/pob-document';
 import type { BuildProposalDraft } from '../src/shared/contracts';
+import { undoDocument, redoDocument } from '../src/shared/build-history';
+import { POK_UI_BRIDGE_FORMAT, type PokBridgeIdentity, type PokProposalBridgeBinding } from '../src/shared/pok-bridge';
+
+const pobCommit='5d173cbf8c9cf394a975cbb813f19d0b6dc67ea6';
+const runtime={apiVersion:1 as const,pok:{version:'test',sourceCommit:'a'.repeat(40),sourceDigest:'b'.repeat(64)},pob:{commit:pobCommit,sourceDigest:'c'.repeat(64)},kb:{manifestSha256:'d'.repeat(64),contentSha256:'e'.repeat(64),patch:'test'},capabilities:{computeXml:true,renderItem:true,catalogExport:true}};
+const bridgeIdentity:PokBridgeIdentity={format:POK_UI_BRIDGE_FORMAT,loadedCommit:'a'.repeat(40),sourceCommit:'a'.repeat(40),pobCommit,runtime};
+const binding:PokProposalBridgeBinding={identity:bridgeIdentity,candidate:{xmlRef:{artifact_id:'candidate',name:'original.xml',sha256:'sha256:'+'1'.repeat(64),media_type:'application/xml'},xmlRevision:'sha256:'+'2'.repeat(64),parentRevision:'sha256:'+'3'.repeat(64)}};
 
 function fixture() {
   const build = createBuildDocument('Synthetic', createBlankXml());
@@ -24,10 +31,30 @@ test('proposal host validates document hash and bundle even when revision is unc
   proposals.remove(proposal.proposalId);
   assert.throws(()=>proposals.prepare(proposal.proposalId,build,'bundle-a'),/만료/);
 });
-test('reconnection invalidates all pending proposals', () => {
+test('reviewable proposals survive serialization and app restart', () => {
   const {build,draft}=fixture(); const proposals=new BuildProposals();
-  const p=proposals.register(draft,build,'bundle-a'); proposals.clear();
-  assert.throws(()=>proposals.prepare(p.proposalId,build,'bundle-a'),/만료/);
+  const p=proposals.register({...draft,standalonePobCommit:pobCommit,bridge:binding},build,{bundleId:'bundle-a',standalonePobCommit:pobCommit,bridgeIdentity});
+  const restored=new BuildProposals(JSON.parse(JSON.stringify(proposals.list())));
+  assert.equal(restored.get(p.proposalId)?.xml,draft.xml);
+  assert.equal(restored.prepare(p.proposalId,build,{bundleId:'bundle-a',standalonePobCommit:pobCommit,bridgeIdentity}).xml,draft.xml);
+});
+
+test('proposal evidence rejects standalone runtime, bridge identity and stale-base mismatches',()=>{
+  const {build,draft}=fixture();const proposals=new BuildProposals();
+  const proposal=proposals.register({...draft,standalonePobCommit:pobCommit,bridge:binding},build,{bundleId:'bundle-a',standalonePobCommit:pobCommit,bridgeIdentity});
+  assert.throws(()=>proposals.prepare(proposal.proposalId,build,{bundleId:'bundle-a',standalonePobCommit:'f'.repeat(40),bridgeIdentity}),/독립 PoB/);
+  assert.throws(()=>proposals.prepare(proposal.proposalId,build,{bundleId:'bundle-a',standalonePobCommit:pobCommit,bridgeIdentity:{...bridgeIdentity,loadedCommit:'f'.repeat(40)}}),/실행 버전/);
+  assert.throws(()=>proposals.prepare(proposal.proposalId,{...build,revision:build.revision+1},{bundleId:'bundle-a',standalonePobCommit:pobCommit,bridgeIdentity}),/변경/);
+});
+
+test('one-time evidence-bound apply and UI-owned undo/redo preserve exact XML bytes',()=>{
+  const {build,draft}=fixture();const proposals=new BuildProposals();
+  const proposal=proposals.register({...draft,standalonePobCommit:pobCommit,bridge:binding},build,{bundleId:'bundle-a',standalonePobCommit:pobCommit,bridgeIdentity});
+  const applied=proposals.prepare(proposal.proposalId,build,{bundleId:'bundle-a',standalonePobCommit:pobCommit,bridgeIdentity});
+  assert.equal(applied.xml,draft.xml);assert.equal(applied.undo.at(-1)?.xml,build.xml);assert.equal(applied.bridgeEvidence?.[0].candidate.xmlRevision,binding.candidate.xmlRevision);
+  proposals.remove(proposal.proposalId);assert.throws(()=>proposals.prepare(proposal.proposalId,applied,{bundleId:'bundle-a',standalonePobCommit:pobCommit,bridgeIdentity}),/만료/);
+  const undone=undoDocument(applied);assert.equal(undone.xml,build.xml);assert.equal(undone.redo?.at(-1)?.xml,draft.xml);
+  const redone=redoDocument(undone);assert.equal(redone.xml,draft.xml);assert.equal(redone.undo.at(-1)?.xml,build.xml);
 });
 
 test('streaming, failed and cancelled proposals never mutate the original config or gems',()=>{
