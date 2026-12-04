@@ -1,3 +1,12 @@
+# PoK UI bridge v1 consumer boundary — 2026-12-05
+
+- 선택 PoK 연결은 `get_server_capabilities`의 additive `pok.ui-bridge.v1` 선언을 협상한다. UI가 의도적으로 요구하는 `compute_pob_xml`·`render_pob_item`과 결과 회수/상태/취소/복구 도구, stable error 집합, runtime identity 형식, 30분 실행 예산 및 저장 결과 JSON 형식이 모두 맞아야 연결 완료로 취급한다. 구형·부분 엔진은 브리지 미사용/비호환으로 표시하고 종료하며 독립 수동 PoB 런타임은 그대로 사용할 수 있다. 낮은 수준의 PoB 문서 도구는 별도 선택 기능이고 convenience 도구의 대체 구현으로 사용하지 않는다.
+- 브리지 식별은 bridge format, engine loaded/source commit, exact PoB commit과 기존 전체 runtime identity를 보존한다. MCP 응답 `_meta`, client request ID/예산, execution/stored-result 참조와 stable error evidence를 유지한다. 상태·취소·결과·복구 호출은 직렬 작업 큐를 우회하고, 재시작 뒤 checkpoint를 조회하되 실행을 자동 replay하지 않는다. 검증된 큰 결과 pager는 inline 및 참조 object/list/text와 복구 결과에 공통 적용한다.
+- 제안은 build/base revision/base XML hash, standalone bundle·PoB commit, engine bridge identity, candidate artifact/revision 및 선택 measurement/execution/result evidence에 귀속한다. 검토 대기 제안은 workspace에 저장하고 재시작 뒤 복원한다. 적용 직전 모든 귀속과 후보 XML을 다시 확인해 한 번만 적용하며 undo/redo는 UI의 exact XML 기록을 유지한다.
+- 집중 검증은 `node --import tsx --test tests/main-mcp.test.ts tests/build-context.test.ts tests/main-storage.test.ts tests/main-agent.test.ts` 53/53 통과, `npm run typecheck` 통과. 전체 `npm run check`는 boundaries/typecheck와 207/209 tests가 통과했고, 변경 전에도 재현된 두 환경 fixture 실패가 남는다: 임시 `exporter.cmd` 실행 bit의 `EACCES`, 준비된 standalone runtime 폴더에 예상 밖 source entry 4개. 브리지 관련 실패는 없다.
+
+---
+
 # main 통합 — 2026-11-06
 
 사용자 요청으로 origin/main(d15bdab)의 MCP 큰 결과 참조 회수 개선을 skerfolg/coho에 병합했다. 충돌5파일을 해결하면서 현재 연결/출처 검증·직렬화·복원 선택 차단·진단 원문 보존과 main의 Unicode 페이지/해시/공유 시간 예산 검증을 함께 유지했다. 문서는 양쪽 이력을 보존했다. 통합 check229와 build 통과. 병합 커밋은 작업 브랜치에서 만들고 main과 작업 원격 브랜치를 같은 결과로 갱신한다. 기존 Windows 실행 파일은 이번 MCP 병합 전 패키지이며 재패키징은 수행하지 않았다.

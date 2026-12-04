@@ -38,6 +38,7 @@ const api:DesktopApi={
   renderPobItem:request=>ipcRenderer.invoke('pok:render-pob-item',request),
   computeBuild:(build,scope)=>ipcRenderer.invoke('pok:compute',build,scope),
   applyBuildProposal:proposalId=>ipcRenderer.invoke('pok:apply-build-proposal',proposalId),
+  dismissBuildProposal:proposalId=>ipcRenderer.invoke('pok:dismiss-build-proposal',proposalId),
   sendChat:request=>ipcRenderer.invoke('pok:send-chat',request),
   listAgentModels:()=>ipcRenderer.invoke('pok:agent-models'),
   pickChatImages:()=>ipcRenderer.invoke('pok:pick-chat-images'),
