@@ -56,7 +56,9 @@ test('packaged settings still select the bundled optional engine while developme
 test('MCP unwrap preserves response meta and rejects the stable bridge error envelope',()=>{
   const ref={format:'pok.execution-ref.v1',server_instance:serverInstance,request_id:'2'.repeat(32)};
   assert.deepEqual(unwrapMcp({structuredContent:{result:[{id:'x'}]},_meta:{pok_execution:ref,trace:'kept'}}),{value:[{id:'x'}],meta:{pok_execution:ref,trace:'kept'},executionRef:ref});
-  assert.throws(()=>unwrapMcp({isError:true,structuredContent:{error:{format:'pok.ui-bridge.error.v1',code:'STALE_REVISION',message:'stale',details:{expected:'a'}}}}),error=>error instanceof PokBridgeError&&error.code==='STALE_REVISION'&&(error.envelope.details as any).expected==='a');
+  assert.throws(()=>unwrapMcp({isError:true,structuredContent:{error:{format:'pok.ui-bridge.error.v1',code:'STALE_REVISION',message:'stale',details:{expected:'a'},execution_ref:ref}},_meta:{pok_execution:ref,trace:'kept'}}),error=>error instanceof PokBridgeError&&error.code==='STALE_REVISION'&&(error.envelope.details as any).expected==='a'&&error.executionRef?.request_id===ref.request_id&&error.meta?.trace==='kept');
+  const other={...ref,request_id:'3'.repeat(32)};
+  assert.throws(()=>unwrapMcp({isError:true,structuredContent:{error:{format:'pok.ui-bridge.error.v1',code:'STALE_REVISION',message:'stale',execution_ref:other}},_meta:{pok_execution:ref}}),error=>error instanceof PokBridgeError&&error.code==='INTERNAL'&&error.executionRef?.request_id===ref.request_id);
 });
 
 test('negotiation enables only a complete v1 capability and old engines keep manual mode',()=>{

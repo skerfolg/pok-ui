@@ -47,11 +47,11 @@ export interface ComputeContext{bundleId:string;identity:RuntimeIdentity}
 export function assertRuntimeIdentity(actual:unknown,expected:RuntimeIdentity):void{const mismatch=compareIdentity(expected,actual);if(mismatch)throw new Error('POK와 화면 데이터의 버전 불일치: '+mismatch);}
 
 export class PokToolError extends Error{
-  constructor(message:string,readonly details?:unknown){super(message);this.name='PokToolError';}
+  constructor(message:string,readonly details?:unknown,readonly meta?:Record<string,unknown>,readonly executionRef?:PokExecutionRef){super(message);this.name='PokToolError';}
 }
 
 export class PokBridgeError extends Error{
-  constructor(readonly envelope:PokBridgeErrorEnvelope){super(envelope.message);this.name='PokBridgeError';}
+  constructor(readonly envelope:PokBridgeErrorEnvelope,readonly meta?:Record<string,unknown>){super(envelope.message);this.name='PokBridgeError';}
   get code():PokBridgeErrorCode{return this.envelope.code;}
   get executionRef():PokExecutionRef|undefined{return this.envelope.execution_ref;}
 }
@@ -65,11 +65,14 @@ export function unwrapMcp(response:unknown):PokMcpEnvelope{
   const r=isRecord(response)?response:{};const text=textContent(r);let value=r.structuredContent;
   if(value===undefined){try{value=JSON.parse(text);}catch{value={text};}}
   if(isRecord(value)&&Object.keys(value).length===1&&'result' in value)value=value.result;
-  const error=validatePokBridgeErrorEnvelope(value);
-  if(r.isError===true){if(error)throw new PokBridgeError(error);throw new PokToolError(text||'POK 도구 오류',value);}
-  if(error)throw new PokBridgeError(error);
   const meta=isRecord(r._meta)?{...r._meta}:undefined;
   const executionRef=meta?.pok_execution===undefined?undefined:validatePokExecutionRef(meta.pok_execution);
+  const error=validatePokBridgeErrorEnvelope(value);
+  if(error){
+    if(error.execution_ref&&executionRef&&!pokExecutionRefEqual(error.execution_ref,executionRef))throw new PokBridgeError({format:'pok.ui-bridge.error.v1',code:'INTERNAL',message:'PoK 오류 응답의 실행 참조와 메타데이터가 다릅니다.',recoverable:false,execution_ref:executionRef},meta);
+    throw new PokBridgeError(error.execution_ref||!executionRef?error:{...error,execution_ref:executionRef},meta);
+  }
+  if(r.isError===true)throw new PokToolError(text||'POK 도구 오류',value,meta,executionRef);
   return{value,...(meta?{meta}:{}),...(executionRef?{executionRef}:{})};
 }
 
@@ -197,7 +200,11 @@ export class PokConnection{
       return envelope.executionRef||!execution.reference?envelope:{...envelope,executionRef:execution.reference};
     }catch(error){
       if((error as {code?:number})?.code===-32001){const message=`PoK 작업 응답이 ${timeout/1000}초 안에 오지 않았습니다. 실행 상태를 확인하거나 취소한 뒤 복구할 수 있습니다.`;if(execution.reference)throw new PokBridgeError({format:'pok.ui-bridge.error.v1',code:'TIMEOUT',message,recoverable:true,execution_ref:execution.reference});throw new Error(message);}
-      if(error instanceof PokBridgeError&&execution.reference&&!error.envelope.execution_ref)throw new PokBridgeError({...error.envelope,execution_ref:execution.reference});throw error;
+      if(error instanceof PokBridgeError&&execution.reference){
+        if(error.executionRef&&!pokExecutionRefEqual(error.executionRef,execution.reference))throw new PokBridgeError({format:'pok.ui-bridge.error.v1',code:'INTERNAL',message:'PoK 오류 응답이 다른 요청을 가리킵니다.',recoverable:false,execution_ref:execution.reference},error.meta);
+        if(!error.executionRef)throw new PokBridgeError({...error.envelope,execution_ref:execution.reference},error.meta);
+      }
+      throw error;
     }
   }
 
