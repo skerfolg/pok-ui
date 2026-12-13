@@ -55,7 +55,7 @@ const browserPreview: DesktopApi = {
     const data = await previewJson<PassiveTreeData>('/tree?' + new URLSearchParams({version}));
     return {...data,assets:Object.fromEntries(Object.entries(data.assets).map(([key,asset])=>[key,{...asset,url:'/__pok-data/asset?'+new URLSearchParams({url:asset.url})}]))};
   },
-  callPok: unavailable, computeBuild: unavailable, applyBuildProposal: unavailable, sendChat: unavailable, cancelChat: unavailable, resolveApproval: unavailable,
+  callPok: unavailable, computeBuild: unavailable, applyBuildProposal: unavailable,dismissBuildProposal:unavailable, sendChat: unavailable, cancelChat: unavailable, resolveApproval: unavailable,
   listAgentModels:async()=>[],pickChatImages:unavailable,addChatImage:unavailable,chatImageUrl:()=>'',answerAgentQuestion:unavailable,
   onAgentEvent() { return () => {}; }, openDataFolder: unavailable, selectPath: unavailable,
 };

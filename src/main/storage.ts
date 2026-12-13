@@ -5,6 +5,7 @@ import type { AppState } from '../shared/contracts';
 import { createDefaultState } from '../shared/state';
 import {projectComparisonSide} from '../shared/build-comparison';
 import {validateSkillTextEvidence} from '../shared/pob-skill-groups';
+import {validatePokProposalBridgeBinding} from '../shared/pok-bridge';
 
 const MAX_BYTES = 64 * 1024 * 1024;
 export function validateState(value: unknown): asserts value is AppState {
@@ -34,8 +35,28 @@ export function validateState(value: unknown): asserts value is AppState {
     if(b.folder!==undefined&&typeof b.folder!=='string')throw new Error('빌드 폴더가 올바르지 않습니다.');
     for(const history of [b.undo,b.redo])if(history!==undefined&&(!Array.isArray(history)||history.some(h=>!h||typeof h.xml!=='string'||typeof h.label!=='string')))throw new Error('편집 기록이 올바르지 않습니다.');
     if(b.copiedFrom!==undefined&&(!b.copiedFrom||typeof b.copiedFrom.buildId!=='string'||!Number.isSafeInteger(b.copiedFrom.revision)||b.copiedFrom.revision<0))throw new Error('빌드 복사 출처가 올바르지 않습니다.');
+    if(b.bridgeEvidence!==undefined){
+      if(!Array.isArray(b.bridgeEvidence)||b.bridgeEvidence.length>30)throw new Error('PoK 브리지 적용 근거가 올바르지 않습니다.');
+      for(const evidence of b.bridgeEvidence){
+        validatePokProposalBridgeBinding(evidence);
+        if(typeof evidence.proposalId!=='string'||!Number.isSafeInteger(evidence.appliedRevision)||evidence.appliedRevision<1||typeof evidence.appliedAt!=='string'||!Number.isFinite(Date.parse(evidence.appliedAt)))throw new Error('PoK 브리지 적용 기록이 올바르지 않습니다.');
+      }
+    }
   }
   for(const b of s.builds)document(b);
+  if(s.pendingProposals!==undefined){
+    if(!Array.isArray(s.pendingProposals)||s.pendingProposals.length>30)throw new Error('대기 중인 PoK 제안 기록이 올바르지 않습니다.');
+    const proposalIds=new Set<string>();
+    for(const proposal of s.pendingProposals){
+      if(!proposal||typeof proposal.proposalId!=='string'||proposalIds.has(proposal.proposalId)||typeof proposal.buildId!=='string'
+        ||!Number.isSafeInteger(proposal.baseRevision)||proposal.baseRevision<0||!/^[a-f0-9]{64}$/.test(proposal.baseXmlSha256)
+        ||typeof proposal.bundleId!=='string'||typeof proposal.xml!=='string'||typeof proposal.summary!=='string'||!Array.isArray(proposal.changes)
+        ||proposal.changes.some(change=>typeof change!=='string')||typeof proposal.createdAt!=='string'||!Number.isFinite(Date.parse(proposal.createdAt)))throw new Error('대기 중인 PoK 제안 형식이 올바르지 않습니다.');
+      proposalIds.add(proposal.proposalId);
+      if(proposal.standalonePobCommit!==undefined&&!/^[a-f0-9]{40}$/.test(proposal.standalonePobCommit))throw new Error('제안의 독립 PoB 커밋이 올바르지 않습니다.');
+      if(proposal.bridge!==undefined)validatePokProposalBridgeBinding(proposal.bridge);
+    }
+  }
   if(s.trash!==undefined){
     if(!Array.isArray(s.trash))throw new Error('삭제 보관함이 올바르지 않습니다.');
     for(const record of s.trash){if(!record||!Number.isSafeInteger(record.index)||record.index<0||!Array.isArray(record.chatIds)||record.chatIds.some(id=>typeof id!=='string')||typeof record.deletedAt!=='string'||!Number.isFinite(Date.parse(record.deletedAt)))throw new Error('삭제 보관 기록이 올바르지 않습니다.');document(record.build);}

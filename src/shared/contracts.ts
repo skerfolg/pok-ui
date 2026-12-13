@@ -13,6 +13,7 @@ import type {PobSetNode} from './pob-loadouts';
 import type {SkillTextEvidence,SkillTextInput} from './pob-skill-groups';
 import type { CatalogEntry, CatalogEntryType, CatalogQuery, CatalogQueryResult, DataBundleInfo, ItemRenderRequest, ItemRenderResult, RuntimeIdentity } from './game-data';
 import type { PassiveTreeData } from './passive-tree';
+import type { AppliedPokBridgeEvidence, PokBridgeStatus, PokProposalBridgeBinding } from './pok-bridge';
 
 export type { CatalogEntry, CatalogEntryType, CatalogQuery, CatalogQueryResult, DataBundleInfo, ItemRenderRequest, ItemRenderResult } from './game-data';
 export type { PassiveTreeData } from './passive-tree';
@@ -82,6 +83,7 @@ export interface BuildDocument {
   redo?:{xml:string;label:string}[];
   folder?:string;
   copiedFrom?:{buildId:string;revision:number};
+  bridgeEvidence?:AppliedPokBridgeEvidence[];
 }
 export interface ChatImage { id:string; name:string; mimeType:string; size:number }
 export interface AgentModel { id:string; label:string; description?:string; isDefault?:boolean; inputModalities?:string[]; reasoningEfforts?:{effort:string;description:string}[] }
@@ -97,11 +99,11 @@ export interface Settings {
   trade: { league: string };
 }
 export interface DeletedBuild {build:BuildDocument;index:number;chatIds:string[];deletedAt:string}
-export interface AppState { schemaVersion: 1; settings: Settings; chats: Chat[]; builds: BuildDocument[]; activeBuildId?: string; activeChatId?: string;trash?:DeletedBuild[];folders?:string[];comparisons?:BuildComparison[] }
-export interface ConnectionInfo { connected: boolean; connecting?: boolean; managed?: boolean; bundleId?: string; identity?: RuntimeIdentity; compatibility?: 'ready' | 'engine-unavailable' | 'incompatible'; info?: unknown; tools?: string[]; error?: string }
-export interface BuildProposalDraft { buildId: string; baseRevision: number; baseXmlSha256: string; bundleId: string; xml: string; summary: string }
-export interface BuildProposal extends BuildProposalDraft { proposalId: string; changes: string[] }
-export interface AgentRequest { chatId: string; prompt: string; history: Message[]; images?:ChatImage[]; providerThreadId?: string; build?: { id: string; name: string; revision: number; xml: string; xmlSha256?: string; bundleId?: string } }
+export interface AppState { schemaVersion: 1; settings: Settings; chats: Chat[]; builds: BuildDocument[]; activeBuildId?: string; activeChatId?: string;trash?:DeletedBuild[];folders?:string[];comparisons?:BuildComparison[];pendingProposals?:BuildProposal[] }
+export interface ConnectionInfo { connected: boolean; connecting?: boolean; managed?: boolean; bundleId?: string; identity?: RuntimeIdentity; compatibility?: 'ready' | 'bridge-unavailable' | 'runtime-mismatch' | 'engine-unavailable' | 'incompatible'; bridge?:PokBridgeStatus; info?: unknown; tools?: string[]; error?: string }
+export interface BuildProposalDraft { buildId: string; baseRevision: number; baseXmlSha256: string; bundleId: string; standalonePobCommit?:string; bridge?:PokProposalBridgeBinding; xml: string; summary: string }
+export interface BuildProposal extends BuildProposalDraft { proposalId: string; changes: string[]; createdAt:string }
+export interface AgentRequest { chatId: string; prompt: string; history: Message[]; images?:ChatImage[]; providerThreadId?: string; build?: { id: string; name: string; revision: number; xml: string; xmlSha256?: string; bundleId?: string; standalonePobCommit?:string; bridge?:PokBridgeStatus } }
 export interface AgentEvent { chatId: string; type: 'delta' | 'completed' | 'error' | 'status' | 'approval' | 'question' | 'build-proposal'; text?: string; threadId?: string; requestId?: string; details?: unknown; finishReason?:'completed'|'cancelled'|'error' }
 export interface DesktopApi {
   readonly platform:string;
@@ -136,6 +138,7 @@ export interface DesktopApi {
   loadPassiveTree(version: string): Promise<PassiveTreeData>;
   computeBuild(build: BuildDocument,scope?:'workspace'): Promise<Calculation>;
   applyBuildProposal(proposalId: string): Promise<BuildDocument>;
+  dismissBuildProposal(proposalId:string):Promise<void>;
   sendChat(request: AgentRequest): Promise<void>;
   listAgentModels():Promise<AgentModel[]>;
   pickChatImages():Promise<ChatImage[]>;
